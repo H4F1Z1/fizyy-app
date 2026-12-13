@@ -1,101 +1,145 @@
 package com.fizyy.app.overlay
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
-import android.content.Intent
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.os.Build
-import android.os.IBinder
+import android.app.*
+import android.content.*
+import android.graphics.*
+import android.graphics.drawable.ColorDrawable
+import android.os.*
 import android.provider.Settings
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
+import android.view.*
+import android.widget.Toast
+import com.fizyy.app.settings.FizSettings
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
-    private var overlay: FloatingView? = null
-    private lateinit var params: WindowManager.LayoutParams
+    private var floating: FloatingView? = null
+    private lateinit var lp: WindowManager.LayoutParams
+    private var panel = false
+    private var hidden = false
+    private var expanded = false
+
+    companion object {
+        const val ACTION_SHOW = "com.fizyy.app.SHOW"
+        const val ACTION_HIDE = "com.fizyy.app.HIDE"
+        const val ACTION_TOGGLE = "com.fizyy.app.TOGGLE"
+    }
+
+    private fun dp(v: Int) =
+        (v * resources.displayMetrics.density).roundToInt()
 
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        createChannel()
-        startForeground(41, notification())
+        FizSettings.defaults(this)
+        createNotificationChannel()
+        startForeground(41, makeNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_HIDE -> hideBubble()
+            ACTION_SHOW -> showBubble()
+            ACTION_TOGGLE -> if (hidden || floating == null) showBubble() else hideBubble()
+            else -> if (floating == null) showBubble()
         }
-        if (overlay == null) showBubble()
         return START_STICKY
     }
 
     private fun showBubble() {
-        val view = FloatingView()
-        overlay = view
-        params = WindowManager.LayoutParams(
-            dp(66), dp(66),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(18)
-            y = dp(220)
+        hidden = false
+        if (floating == null) {
+            panel = false
+            val view = FloatingView()
+            floating = view
+            lp = WindowManager.LayoutParams(
+                dp(FizSettings.getInt(this, "bubble_width", 48)),
+                dp(FizSettings.getInt(this, "bubble_height", 48)),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = FizSettings.getInt(this@OverlayService, "bubble_x", dp(16))
+                y = FizSettings.getInt(this@OverlayService, "bubble_y", dp(220))
+            }
+            try {
+                wm.addView(view, lp)
+            } catch (e: Exception) {
+                floating = null
+                stopSelf()
+            }
+        } else {
+            floating?.visibility = View.VISIBLE
+            floating?.invalidate()
         }
-        try {
-            wm.addView(view, params)
-        } catch (_: Exception) {
-            overlay = null
-            stopSelf()
-        }
+        updateNotification()
     }
 
-    private fun resize(width: Int, height: Int) {
-        overlay?.let {
-            params.width = dp(width)
-            params.height = dp(height)
-            try { wm.updateViewLayout(it, params) } catch (_: Exception) {}
+    private fun hideBubble() {
+        hidden = true
+        if (panel) closePanel()
+        floating?.visibility = View.GONE
+        updateNotification()
+    }
+
+    private fun openPanel() {
+        panel = true
+        expanded = false
+        lp.width = dp(FizSettings.getInt(this, "panel_width", 270))
+        lp.height = dp(FizSettings.getInt(this, "panel_height", 350))
+        floating?.invalidate()
+        floating?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
+    }
+
+    private fun closePanel() {
+        panel = false
+        expanded = false
+        lp.width = dp(FizSettings.getInt(this, "bubble_width", 48))
+        lp.height = dp(FizSettings.getInt(this, "bubble_height", 48))
+        floating?.invalidate()
+        floating?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
+    }
+
+    private fun resizePanel() {
+        expanded = !expanded
+        lp.width = dp(if (expanded) 300 else FizSettings.getInt(this, "panel_width", 270))
+        lp.height = dp(if (expanded) 440 else FizSettings.getInt(this, "panel_height", 350))
+        clampPosition()
+        floating?.let {
+            try { wm.updateViewLayout(it, lp) } catch (_: Exception) {}
             it.invalidate()
         }
     }
 
+    private fun clampPosition() {
+        val dm = resources.displayMetrics
+        lp.x = lp.x.coerceIn(0, (dm.widthPixels - lp.width).coerceAtLeast(0))
+        lp.y = lp.y.coerceIn(0, (dm.heightPixels - lp.height).coerceAtLeast(0))
+    }
+
     private fun move(dx: Float, dy: Float) {
-        params.x += dx.roundToInt()
-        params.y += dy.roundToInt()
-        overlay?.let {
-            try { wm.updateViewLayout(it, params) } catch (_: Exception) {}
-        }
+        lp.x += dx.roundToInt()
+        lp.y += dy.roundToInt()
+        clampPosition()
+        floating?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
     }
 
-    private fun dp(value: Int) =
-        (value * resources.displayMetrics.density).roundToInt()
-
-    override fun onDestroy() {
-        overlay?.let {
-            try { wm.removeView(it) } catch (_: Exception) {}
-        }
-        overlay = null
-        super.onDestroy()
+    private fun snapToEdge() {
+        if (!FizSettings.getBoolean(this, "snap_edge", true)) return
+        val dm = resources.displayMetrics
+        val center = lp.x + lp.width / 2
+        lp.x = if (center < dm.widthPixels / 2) 0
+        else (dm.widthPixels - lp.width).coerceAtLeast(0)
+        clampPosition()
+        floating?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(
-                "fizyy_floating",
-                "FIZYY Floating",
+                "fizyy_floating", "FIZYY Floating",
                 NotificationManager.IMPORTANCE_LOW
             )
             getSystemService(NotificationManager::class.java)
@@ -103,94 +147,153 @@ class OverlayService : Service() {
         }
     }
 
-    private fun notification(): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun actionPending(action: String, request: Int): PendingIntent {
+        val intent = Intent(this, OverlayActionReceiver::class.java).setAction(action)
+        return PendingIntent.getBroadcast(
+            this, request, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
+    }
+
+    private fun makeNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26)
             Notification.Builder(this, "fizyy_floating")
-        } else {
+        else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+
+        val visibilityAction = if (hidden) ACTION_SHOW else ACTION_HIDE
+        val visibilityLabel = if (hidden) "Show Bubble" else "Hide Bubble"
+
         return builder
-            .setContentTitle("FIZYY APP aktif")
-            .setContentText("Floating bubble sedang berjalan")
             .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("FIZYY APP")
+            .setContentText(if (hidden) "Bubble disembunyikan" else "Floating aktif")
             .setOngoing(true)
+            .addAction(0, visibilityLabel, actionPending(visibilityAction, 1))
+            .addAction(0, "Stop", actionPending("com.fizyy.app.STOP", 2))
             .build()
     }
 
+    private fun updateNotification() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(41, makeNotification())
+    }
+
+    override fun onDestroy() {
+        floating?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        floating = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
     private inner class FloatingView : View(this@OverlayService) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var panel = false
-        private var expanded = false
+        private var armed = false
         private var downX = 0f
         private var downY = 0f
         private var lastX = 0f
         private var lastY = 0f
         private var dragging = false
 
+        private fun settingColor(key: String, fallback: Int) =
+            FizSettings.getInt(this@OverlayService, key, fallback)
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             canvas.drawColor(Color.TRANSPARENT)
 
             if (!panel) {
-                paint.color = Color.rgb(23, 23, 23)
-                canvas.drawCircle(width / 2f, height / 2f, width * 0.48f, paint)
-                paint.color = Color.rgb(48, 48, 48)
-                canvas.drawCircle(width / 2f, height / 2f, width * 0.39f, paint)
-                drawTextCentered(canvas, "F", width / 2f, height / 2f + dp(10), dp(29), Color.WHITE)
+                val mode = FizSettings.getString(this@OverlayService, "bubble_mode", "circle")
+                val color = settingColor("bubble_color", 0xFF171717.toInt())
+                val alpha = settingColor("bubble_alpha", 90).coerceIn(0, 100) * 255 / 100
+                paint.color = color
+                paint.alpha = alpha
+
+                if (mode == "edge") {
+                    val thickness = dp(FizSettings.getInt(this@OverlayService, "edge_thickness", 5))
+                    val length = dp(FizSettings.getInt(this@OverlayService, "edge_length", 100))
+                    val left = (width - length).coerceAtLeast(0) / 2f
+                    val top = (height - thickness).coerceAtLeast(0) / 2f
+                    canvas.drawRoundRect(
+                        left, top, left + length, top + thickness,
+                        thickness.toFloat(), thickness.toFloat(), paint
+                    )
+                } else {
+                    val radius = (minOf(width, height) / 2f) *
+                        (FizSettings.getInt(this@OverlayService, "bubble_radius", 50) / 50f)
+                    canvas.drawRoundRect(
+                        0f, 0f, width.toFloat(), height.toFloat(),
+                        radius, radius, paint
+                    )
+                    paint.color = Color.WHITE
+                    paint.alpha = 255
+                    paint.textSize = dp(20).toFloat()
+                    paint.typeface = Typeface.DEFAULT_BOLD
+                    val label = if (armed) "›" else "F"
+                    canvas.drawText(
+                        label,
+                        width / 2f - paint.measureText(label) / 2f,
+                        height / 2f + dp(7).toFloat(),
+                        paint
+                    )
+                }
+                if (armed && mode == "edge") {
+                    paint.color = Color.WHITE
+                    paint.alpha = 255
+                    canvas.drawCircle(width / 2f, height / 2f, dp(3).toFloat(), paint)
+                }
                 return
             }
 
-            paint.color = Color.rgb(17, 17, 17)
+            val color = settingColor("panel_color", 0xFF111111.toInt())
+            paint.color = color
+            paint.alpha = settingColor("panel_alpha", 96).coerceIn(0, 100) * 255 / 100
+            val radius = dp(FizSettings.getInt(this@OverlayService, "panel_radius", 22))
+            canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius.toFloat(), radius.toFloat(), paint)
+
+            paint.alpha = 255
+            paint.color = Color.WHITE
+            paint.textSize = dp(15).toFloat()
+            paint.typeface = Typeface.DEFAULT_BOLD
+            canvas.drawText("FIZYY APP", dp(16).toFloat(), dp(31).toFloat(), paint)
+
+            paint.color = Color.LTGRAY
+            paint.textSize = dp(9).toFloat()
+            canvas.drawText("FLOATING WORKSPACE", dp(16).toFloat(), dp(46).toFloat(), paint)
+
+            paint.color = Color.WHITE
+            paint.textSize = dp(19).toFloat()
+            canvas.drawText("−", width - dp(91).toFloat(), dp(34).toFloat(), paint)
+            canvas.drawText(if (expanded) "▢" else "□", width - dp(59).toFloat(), dp(34).toFloat(), paint)
+            canvas.drawText("×", width - dp(26).toFloat(), dp(34).toFloat(), paint)
+
+            paint.color = Color.rgb(40, 40, 40)
             canvas.drawRoundRect(
-                RectF(0f, 0f, width.toFloat(), height.toFloat()),
-                dp(23).toFloat(), dp(23).toFloat(), paint
+                dp(12).toFloat(), dp(65).toFloat(),
+                width - dp(12).toFloat(), height - dp(15).toFloat(),
+                dp(15).toFloat(), dp(15).toFloat(), paint
             )
 
-            drawText(canvas, "FIZYY APP", dp(17).toFloat(), dp(34).toFloat(), dp(16), Color.WHITE)
-            drawText(canvas, "FLOATING PANEL", dp(17).toFloat(), dp(51).toFloat(), dp(9), Color.GRAY)
-            drawText(canvas, "—", width - dp(91).toFloat(), dp(37).toFloat(), dp(20), Color.WHITE)
-            drawText(canvas, if (expanded) "▢" else "□", width - dp(60).toFloat(), dp(37).toFloat(), dp(18), Color.WHITE)
-            drawText(canvas, "×", width - dp(27).toFloat(), dp(37).toFloat(), dp(21), Color.WHITE)
-
-            drawText(canvas, "Welcome", dp(17).toFloat(), dp(95).toFloat(), dp(24), Color.WHITE)
-            drawText(canvas, "Floating workspace", dp(17).toFloat(), dp(116).toFloat(), dp(12), Color.GRAY)
-
-            paint.color = Color.rgb(28, 28, 28)
-            canvas.drawRoundRect(
-                RectF(dp(12).toFloat(), dp(137).toFloat(), width - dp(12).toFloat(), height - dp(45).toFloat()),
-                dp(17).toFloat(), dp(17).toFloat(), paint
-            )
-            drawTextCentered(canvas, "F", width / 2f, height / 2f, dp(45), Color.WHITE)
-            drawTextCentered(canvas, "TOOLS COMING LATER", width / 2f, height / 2f + dp(35), dp(10), Color.GRAY)
-            drawText(canvas, "Drag the top bar to move", dp(17).toFloat(), height - dp(17).toFloat(), dp(10), Color.GRAY)
-        }
-
-        private fun drawText(
-            canvas: Canvas, text: String, x: Float, y: Float, size: Int, color: Int
-        ) {
-            paint.color = color
-            paint.textSize = size.toFloat()
-            paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-            canvas.drawText(text, x, y, paint)
-        }
-
-        private fun drawTextCentered(
-            canvas: Canvas, text: String, x: Float, y: Float, size: Int, color: Int
-        ) {
-            paint.color = color
-            paint.textSize = size.toFloat()
-            paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
-            canvas.drawText(text, x - paint.measureText(text) / 2f, y, paint)
+            paint.color = Color.WHITE
+            paint.textSize = dp(20).toFloat()
+            canvas.drawText("Welcome", dp(22).toFloat(), dp(100).toFloat(), paint)
+            paint.color = Color.GRAY
+            paint.textSize = dp(10).toFloat()
+            canvas.drawText("Your floating workspace", dp(22).toFloat(), dp(120).toFloat(), paint)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            val mode = FizSettings.getString(this@OverlayService, "bubble_mode", "circle")
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    lastX = event.rawX
-                    lastY = event.rawY
+                    lastX = downX
+                    lastY = downY
                     dragging = false
                     return true
                 }
@@ -198,40 +301,41 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - lastX
                     val dy = event.rawY - lastY
-                    if (kotlin.math.abs(event.rawX - downX) > dp(5) ||
-                        kotlin.math.abs(event.rawY - downY) > dp(5)
-                    ) dragging = true
-
-                    if (dragging && (!panel || downY - params.y < dp(65))) {
-                        move(dx, dy)
+                    if (abs(event.rawX - downX) > dp(4) || abs(event.rawY - downY) > dp(4)) {
+                        dragging = true
                     }
+                    if (dragging && ( !panel || downY - lp.y < dp(58))) move(dx, dy)
                     lastX = event.rawX
                     lastY = event.rawY
                     return true
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
+                    if (dragging) {
                         if (!panel) {
-                            panel = true
-                            expanded = false
-                            resize(280, 360)
-                        } else {
-                            val x = event.x
-                            val y = event.y
+                            FizSettings.setInt(this@OverlayService, "bubble_x", lp.x)
+                            FizSettings.setInt(this@OverlayService, "bubble_y", lp.y)
+                            snapToEdge()
+                        }
+                    } else if (!panel) {
+                        if (FizSettings.getBoolean(this@OverlayService, "confirm_gesture", true)) {
+                            if (armed) {
+                                armed = false
+                                openPanel()
+                            } else {
+                                armed = true
+                                Toast.makeText(this@OverlayService, "Geser atau ketuk sekali lagi untuk membuka", Toast.LENGTH_SHORT).show()
+                            }
+                        } else openPanel()
+                        invalidate()
+                    } else {
+                        val x = event.x
+                        val y = event.y
+                        if (y < dp(58)) {
                             when {
-                                y < dp(65) && x > width - dp(105) && x < width - dp(65) -> {
-                                    panel = false
-                                    resize(66, 66)
-                                }
-                                y < dp(65) && x > width - dp(65) && x < width - dp(30) -> {
-                                    expanded = !expanded
-                                    resize( if (expanded) 310 else 280, if (expanded) 460 else 360 )
-                                }
-                                y < dp(65) && x > width - dp(30) -> {
-                                    panel = false
-                                    resize(66, 66)
-                                }
+                                x > width - dp(105) && x < width - dp(65) -> closePanel()
+                                x > width - dp(65) && x < width - dp(30) -> resizePanel()
+                                x > width - dp(30) -> closePanel()
                             }
                         }
                     }
