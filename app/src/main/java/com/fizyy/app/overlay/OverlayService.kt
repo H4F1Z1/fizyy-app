@@ -215,7 +215,7 @@ class OverlayService : Service() {
                         if (!panel) {
                             panel = true
                             expanded = false
-                            resize(330, 430)
+                            resize(280, 360)
                         } else {
                             val x = event.x
                             val y = event.y
@@ -226,7 +226,7 @@ class OverlayService : Service() {
                                 }
                                 y < dp(65) && x > width - dp(65) && x < width - dp(30) -> {
                                     expanded = !expanded
-                                    resize( if (expanded) 350 else 330, if (expanded) 560 else 430 )
+                                    resize( if (expanded) 310 else 280, if (expanded) 460 else 360 )
                                 }
                                 y < dp(65) && x > width - dp(30) -> {
                                     panel = false
